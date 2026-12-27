@@ -115,7 +115,8 @@ header p {
 .conn textarea,
 .conn select,
 .path-row input,
-#themeSelect {
+#themeSelect,
+#renameRemoteInput {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 7px 8px;
@@ -143,8 +144,13 @@ button {
   white-space: nowrap;
 }
 
-button:hover {
+button:hover:not(:disabled) {
   filter: brightness(1.08);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .ghost-btn,
@@ -162,6 +168,8 @@ button:hover {
   color: var(--muted);
   font-size: 13px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 main {
@@ -225,7 +233,6 @@ body.resizing {
   gap: 8px;
   border-bottom: 1px solid var(--border);
 }
-
 
 .transfer-progress {
   padding: 8px 10px;
@@ -337,6 +344,9 @@ body.resizing {
 #currentFile {
   color: var(--muted);
   font-size: 14px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 #editorHost {
@@ -345,6 +355,68 @@ body.resizing {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+#editorHost .cm-editor {
+  height: 100%;
+  width: 100%;
+  outline: none;
+  font-size: 13px;
+}
+
+#editorHost .cm-scroller {
+  overflow: auto;
+  font-family: ui-monospace, 'Cascadia Code', 'JetBrains Mono', Consolas, 'Courier New', monospace;
+  line-height: 1.5;
+}
+
+#editorHost .cm-panels {
+  background: var(--panel-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+#editorHost .cm-panel.cm-search {
+  padding: 6px 10px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+#editorHost .cm-panel.cm-search input.cm-textfield {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+#editorHost .cm-panel.cm-search button.cm-button {
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background-image: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+#editorHost .cm-panel.cm-search button.cm-button:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+}
+
+#editorHost .cm-panel.cm-search button[name='close'] {
+  background: transparent;
+  border: none;
+  color: var(--muted);
+}
+
+#editorHost .cm-panel.cm-search label {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .terminal-pane {
@@ -419,6 +491,7 @@ body.resizing {
 .modal {
   position: fixed;
   inset: 0;
+  z-index: 900;
   background: rgba(0, 0, 0, 0.45);
   display: flex;
   align-items: center;
