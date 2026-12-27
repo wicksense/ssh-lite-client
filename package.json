@@ -1,106 +1,44 @@
 {
   "name": "ssh-lite-client",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "private": false,
+  "type": "module",
   "description": "Lightweight SSH/SFTP editor for remote Linux hosts",
   "author": {
     "name": "wicksense",
     "email": "wicksense@users.noreply.github.com"
   },
   "license": "MIT",
-  "main": "src/main.js",
   "scripts": {
-    "start": "electron .",
-    "dev": "electron .",
-    "package:win": "electron-builder --win nsis --publish=never",
-    "package:linux": "electron-builder --linux AppImage deb --publish=never",
-    "package:mac": "electron-builder --mac dmg zip --publish=never",
-    "package:dir": "electron-builder --dir",
-    "package:all": "electron-builder"
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-javascript": "^6.2.3",
+    "@codemirror/lang-json": "^6.0.1",
+    "@codemirror/lang-markdown": "^6.3.2",
+    "@codemirror/lang-python": "^6.1.6",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/lang-yaml": "^6.1.1",
+    "@codemirror/language": "^6.10.8",
+    "@codemirror/legacy-modes": "^6.5.1",
+    "@codemirror/search": "^6.5.10",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/theme-one-dark": "^6.1.2",
+    "@codemirror/view": "^6.36.4",
+    "@tauri-apps/api": "~2.12.0",
     "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
-    "monaco-editor": "^0.55.1",
-    "ssh2": "^1.15.0"
+    "@xterm/xterm": "^6.0.0"
   },
   "devDependencies": {
-    "electron": "^40.6.0",
-    "electron-builder": "^26.8.1"
-  },
-  "build": {
-    "publish": [],
-    "appId": "com.wicksense.sshliteclient",
-    "productName": "SSH Lite Client",
-    "directories": {
-      "output": "release",
-      "buildResources": "build"
-    },
-    "files": [
-      "src/**/*",
-      "package.json"
-    ],
-    "asar": true,
-    "npmRebuild": false,
-    "buildDependenciesFromSource": false,
-    "win": {
-      "signAndEditExecutable": false,
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "artifactName": "${productName}-${version}-Setup-${arch}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowElevation": true,
-      "allowToChangeInstallationDirectory": true
-    },
-    "linux": {
-      "maintainer": "wicksense <wicksense@users.noreply.github.com>",
-      "target": [
-        {
-          "target": "AppImage",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "deb",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "category": "Utility",
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
-    },
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64",
-            "arm64"
-          ]
-        }
-      ],
-      "identity": null,
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
-    }
-  },
-  "optionalDependencies": {
-    "keytar": "^7.9.0"
+    "@tauri-apps/cli": "~2.12.0",
+    "vite": "^6.0.0"
   }
 }

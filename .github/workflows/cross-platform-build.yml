@@ -4,10 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: ["main"]
+  pull_request:
+    branches: ["main"]
 
 jobs:
-  package-linux:
-    runs-on: ubuntu-latest
+  check-and-test:
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout
@@ -19,24 +21,99 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri"
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run Clippy
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  package-linux:
+    runs-on: ubuntu-24.04
+    needs: check-and-test
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri"
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev \
+            librsvg2-dev \
+            patchelf \
+            libxdo-dev
+
+      - name: Install frontend dependencies
         run: npm ci
 
       - name: Build Linux artifacts
-        run: npm run package:linux
+        run: npm run tauri:build -- --bundles deb,appimage
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ssh-lite-client-linux
           path: |
-            release/*.AppImage
-            release/*.deb
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
 
   package-macos:
     runs-on: macos-latest
-    env:
-      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    needs: check-and-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
 
     steps:
       - name: Checkout
@@ -48,16 +125,31 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri"
+
+      - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build unsigned macOS artifacts
-        run: npm run package:mac
+      - name: Build unsigned macOS artifacts (${{ matrix.arch }})
+        run: npm run tauri:build -- --target ${{ matrix.target }} --bundles dmg,app
 
-      - name: Upload macOS artifacts
+      - name: Archive macOS .app bundle
+        run: |
+          cd "src-tauri/target/${{ matrix.target }}/release/bundle/macos"
+          zip -r "SSH-Lite-Client-${{ matrix.arch }}.zip" "SSH Lite Client.app"
+
+      - name: Upload macOS artifacts (${{ matrix.arch }})
         uses: actions/upload-artifact@v4
         with:
-          name: ssh-lite-client-macos
+          name: ssh-lite-client-macos-${{ matrix.arch }}
           path: |
-            release/*.dmg
-            release/*.zip
+            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
+            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.zip
