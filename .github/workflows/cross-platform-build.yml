@@ -104,16 +104,8 @@ jobs:
             src-tauri/target/release/bundle/appimage/*.AppImage
 
   package-macos:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     needs: check-and-test
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
 
     steps:
       - name: Checkout
@@ -128,7 +120,7 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
@@ -138,18 +130,34 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build unsigned macOS artifacts (${{ matrix.arch }})
-        run: npm run tauri:build -- --target ${{ matrix.target }} --bundles dmg,app
+      - name: Build unsigned macOS artifacts (arm64)
+        run: npm run tauri:build -- --target aarch64-apple-darwin --bundles dmg,app
 
-      - name: Archive macOS .app bundle
+      - name: Archive macOS arm64 .app bundle
         run: |
-          cd "src-tauri/target/${{ matrix.target }}/release/bundle/macos"
-          zip -r "SSH-Lite-Client-${{ matrix.arch }}.zip" "SSH Lite Client.app"
+          cd "src-tauri/target/aarch64-apple-darwin/release/bundle/macos"
+          zip -r "SSH-Lite-Client-arm64.zip" "SSH Lite Client.app"
 
-      - name: Upload macOS artifacts (${{ matrix.arch }})
+      - name: Upload macOS arm64 artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ssh-lite-client-macos-${{ matrix.arch }}
+          name: ssh-lite-client-macos-arm64
           path: |
-            src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
-            src-tauri/target/${{ matrix.target }}/release/bundle/macos/*.zip
+            src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/aarch64-apple-darwin/release/bundle/macos/*.zip
+
+      - name: Build unsigned macOS artifacts (x64)
+        run: npm run tauri:build -- --target x86_64-apple-darwin --bundles dmg,app
+
+      - name: Archive macOS x64 .app bundle
+        run: |
+          cd "src-tauri/target/x86_64-apple-darwin/release/bundle/macos"
+          zip -r "SSH-Lite-Client-x64.zip" "SSH Lite Client.app"
+
+      - name: Upload macOS x64 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ssh-lite-client-macos-x64
+          path: |
+            src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            src-tauri/target/x86_64-apple-darwin/release/bundle/macos/*.zip
