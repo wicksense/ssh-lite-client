@@ -497,4 +497,330 @@ mod tests {
 
         let _ = std::fs::remove_file(&kh_path);
     }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_openssh_end_to_end_smoke_test() {
+        use std::net::TcpListener;
+        use std::os::unix::fs::PermissionsExt;
+        use std::path::Path;
+        use std::process::{Child, Command, Stdio};
+
+        use crate::sftp::{
+            RemoteEntry, delete_remote_path, is_binary_content, posix_join, sort_entries,
+        };
+        use crate::terminal::decode_utf8_stream;
+        use russh::ChannelMsg;
+
+        if !Path::new("/usr/sbin/sshd").is_file() {
+            eprintln!("Skipping live OpenSSH smoke test: /usr/sbin/sshd not installed");
+            return;
+        }
+
+        struct ChildGuard(Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("ssh-lite-e2e-{nanos}"));
+        let work_dir = root.join("workspace");
+        std::fs::create_dir_all(&work_dir).unwrap();
+
+        let host_key = root.join("host_ed25519");
+        let user_ed25519 = root.join("user_ed25519");
+        let user_rsa = root.join("user_rsa");
+        let kh_path = root.join("known-hosts.json");
+
+        // Generate host key, passphrase-protected Ed25519 user key, and RSA-2048 user key
+        assert!(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&host_key)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "smoke-pass-123", "-f"])
+                .arg(&user_ed25519)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("ssh-keygen")
+                .args(["-q", "-t", "rsa", "-b", "2048", "-N", "", "-f"])
+                .arg(&user_rsa)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        // Read OpenSSH's own SHA256 fingerprint for the host key
+        let fp_out = Command::new("ssh-keygen")
+            .args(["-lf"])
+            .arg(root.join("host_ed25519.pub"))
+            .output()
+            .unwrap();
+        assert!(fp_out.status.success());
+        let expected_fp = String::from_utf8(fp_out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .to_string();
+        assert!(expected_fp.starts_with("SHA256:"));
+
+        let auth_keys = root.join("authorized_keys");
+        let pub_ed = std::fs::read_to_string(root.join("user_ed25519.pub")).unwrap();
+        let pub_rsa = std::fs::read_to_string(root.join("user_rsa.pub")).unwrap();
+        std::fs::write(&auth_keys, format!("{pub_ed}{pub_rsa}")).unwrap();
+        std::fs::set_permissions(&auth_keys, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let sshd_cfg = root.join("sshd_config");
+        std::fs::write(
+            &sshd_cfg,
+            format!(
+                "Port {port}\n\
+                 ListenAddress 127.0.0.1\n\
+                 HostKey {}\n\
+                 AuthorizedKeysFile {}\n\
+                 PasswordAuthentication no\n\
+                 PubkeyAuthentication yes\n\
+                 UsePAM no\n\
+                 StrictModes no\n\
+                 PidFile {}\n\
+                 Subsystem sftp internal-sftp\n",
+                host_key.display(),
+                auth_keys.display(),
+                root.join("sshd.pid").display()
+            ),
+        )
+        .unwrap();
+
+        let _sshd = ChildGuard(
+            Command::new("/usr/sbin/sshd")
+                .args(["-D", "-e", "-f"])
+                .arg(&sshd_cfg)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn sshd"),
+        );
+
+        // Wait briefly for sshd to start listening
+        for _ in 0..30 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let username = std::env::var("USER").unwrap_or_else(|_| "root".to_string());
+        let state = AppState::default();
+        let mut ssh_cfg = client::Config::default();
+        ssh_cfg.inactivity_timeout = None;
+        let ssh_cfg = Arc::new(ssh_cfg);
+
+        // 1. First connect without TOFU -> must fail with captured OpenSSH SHA256 fingerprint
+        let captured = Arc::new(Mutex::new(None));
+        let handler_untrusted = ClientHandler {
+            conn_id: 1,
+            host: "127.0.0.1".into(),
+            port,
+            trusted_hosts: HashMap::new(),
+            known_hosts_path: kh_path.clone(),
+            trust_on_first_use: false,
+            captured_untrusted_key: captured.clone(),
+            state_inner: state.inner.clone(),
+        };
+        let first_attempt =
+            client::connect(ssh_cfg.clone(), ("127.0.0.1", port), handler_untrusted).await;
+        assert!(first_attempt.is_err());
+        let got_key = captured.lock().await.clone().expect("host key captured");
+        assert_eq!(got_key.fingerprint, expected_fp);
+
+        // 2. Reconnect with TOFU + encrypted Ed25519 private key auth
+        let handler_tofu = ClientHandler {
+            conn_id: 2,
+            host: "127.0.0.1".into(),
+            port,
+            trusted_hosts: HashMap::new(),
+            known_hosts_path: kh_path.clone(),
+            trust_on_first_use: true,
+            captured_untrusted_key: Arc::new(Mutex::new(None)),
+            state_inner: state.inner.clone(),
+        };
+        let mut handle = client::connect(ssh_cfg.clone(), ("127.0.0.1", port), handler_tofu)
+            .await
+            .expect("connect with TOFU");
+        let ed_pem = std::fs::read_to_string(&user_ed25519).unwrap();
+        let ed_key =
+            decode_secret_key(&ed_pem, Some("smoke-pass-123")).expect("decode encrypted ed25519");
+        let auth_ed = handle
+            .authenticate_publickey(
+                &username,
+                PrivateKeyWithHashAlg::new(Arc::new(ed_key), None),
+            )
+            .await
+            .unwrap();
+        assert!(auth_ed.success(), "encrypted Ed25519 auth failed");
+        let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
+
+        // 3. Reconnect using saved known-hosts.json (TOFU off) + RSA-2048 key auth
+        let saved_hosts = load_known_hosts(&kh_path);
+        let handler_trusted = ClientHandler {
+            conn_id: 3,
+            host: "127.0.0.1".into(),
+            port,
+            trusted_hosts: saved_hosts,
+            known_hosts_path: kh_path.clone(),
+            trust_on_first_use: false,
+            captured_untrusted_key: Arc::new(Mutex::new(None)),
+            state_inner: state.inner.clone(),
+        };
+        let mut handle = client::connect(ssh_cfg, ("127.0.0.1", port), handler_trusted)
+            .await
+            .expect("connect with saved known-hosts");
+        let rsa_pem = std::fs::read_to_string(&user_rsa).unwrap();
+        let rsa_key = decode_secret_key(&rsa_pem, None).expect("decode RSA key");
+        let rsa_hash = handle.best_supported_rsa_hash().await.unwrap().flatten();
+        let auth_rsa = handle
+            .authenticate_publickey(
+                &username,
+                PrivateKeyWithHashAlg::new(Arc::new(rsa_key), rsa_hash),
+            )
+            .await
+            .unwrap();
+        assert!(auth_rsa.success(), "RSA SHA-2 auth failed");
+
+        // 4. SFTP subsystem: write, read, binary detection, symlink dir, rename, recursive delete
+        let sftp_ch = handle.channel_open_session().await.unwrap();
+        sftp_ch.request_subsystem(true, "sftp").await.unwrap();
+        let sftp = SftpSession::new(sftp_ch.into_stream()).await.unwrap();
+
+        let remote_base = work_dir.to_string_lossy().into_owned();
+        let sub_dir = posix_join(&remote_base, "nested");
+        sftp.create_dir(&sub_dir).await.unwrap();
+        let cfg_file = posix_join(&sub_dir, "app.conf");
+        sftp.write(&cfg_file, b"port=8080\nmode=lite\n")
+            .await
+            .unwrap();
+        let bin_file = posix_join(&remote_base, "blob.bin");
+        sftp.write(&bin_file, b"\x7fELF\x02\x01\x00binary")
+            .await
+            .unwrap();
+        let link_dir = posix_join(&remote_base, "nested_link");
+        std::os::unix::fs::symlink(&sub_dir, &link_dir).unwrap();
+
+        let read_back = sftp.read(&cfg_file).await.unwrap();
+        assert!(!is_binary_content(&read_back));
+        assert_eq!(
+            String::from_utf8(read_back).unwrap(),
+            "port=8080\nmode=lite\n"
+        );
+
+        let bin_back = sftp.read(&bin_file).await.unwrap();
+        assert!(is_binary_content(&bin_back));
+
+        // Verify directory listing + symlink-to-directory classification
+        let mut entries = Vec::new();
+        for item in sftp.read_dir(&remote_base).await.unwrap() {
+            let name = item.file_name();
+            let ftype = item.file_type();
+            let entry_type = if ftype.is_dir() {
+                "directory".to_string()
+            } else if ftype.is_symlink() {
+                let target = posix_join(&remote_base, &name);
+                match sftp.metadata(&target).await {
+                    Ok(m) if m.is_dir() => "directory".to_string(),
+                    _ => "symlink".to_string(),
+                }
+            } else {
+                "file".to_string()
+            };
+            entries.push(RemoteEntry {
+                name,
+                entry_type,
+                size: item.metadata().size,
+                mtime: item.metadata().mtime,
+            });
+        }
+        sort_entries(&mut entries);
+        assert_eq!(entries[0].name, "nested");
+        assert_eq!(entries[0].entry_type, "directory");
+        assert_eq!(entries[1].name, "nested_link");
+        assert_eq!(entries[1].entry_type, "directory");
+        assert_eq!(entries[2].name, "blob.bin");
+        assert_eq!(entries[2].entry_type, "file");
+
+        // Rename & symlink-safe recursive delete
+        let renamed_cfg = posix_join(&sub_dir, "app-renamed.conf");
+        sftp.rename(&cfg_file, &renamed_cfg).await.unwrap();
+        assert!(sftp.try_exists(&renamed_cfg).await.unwrap());
+
+        // Deleting symlink must NOT wipe the target directory contents
+        delete_remote_path(&sftp, link_dir.clone()).await.unwrap();
+        assert!(sftp.try_exists(&renamed_cfg).await.unwrap());
+
+        // Deleting directory recursively removes nested contents + directory
+        delete_remote_path(&sftp, sub_dir.clone()).await.unwrap();
+        assert!(!sftp.try_exists(&sub_dir).await.unwrap());
+
+        // 5. Interactive remote shell (non-PTY because unprivileged sshd cannot chown /dev/pts)
+        let shell_ch = handle.channel_open_session().await.unwrap();
+        shell_ch.request_shell(true).await.unwrap();
+        let (mut shell_read, shell_write) = shell_ch.split();
+
+        let writer_task = tokio::spawn(async move {
+            let _ = shell_write
+                .data_bytes(b"echo SSH_LITE_SMOKE_OK_42 && exit\n".as_slice())
+                .await;
+        });
+
+        let mut output = String::new();
+        let mut pending_utf8 = Vec::new();
+        let read_shell = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = shell_read.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                        output.push_str(&decode_utf8_stream(&mut pending_utf8, &data));
+                        if output.contains("SSH_LITE_SMOKE_OK_42") {
+                            break;
+                        }
+                    }
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        writer_task.abort();
+        assert!(
+            read_shell.is_ok(),
+            "timed out waiting for shell output; got: {output}"
+        );
+        assert!(
+            output.contains("SSH_LITE_SMOKE_OK_42"),
+            "unexpected shell output: {output}"
+        );
+
+        let _ = sftp.close().await;
+        let _ = handle
+            .disconnect(Disconnect::ByApplication, "done", "en")
+            .await;
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
