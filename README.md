@@ -113,5 +113,6 @@ npm run tauri:build
 
 ## Notes
 
-- Profiles and trusted host fingerprints are stored in the platform Tauri app data directory (`com.wicksense.sshliteclient`).
+- Profiles and trusted host fingerprints are stored in the platform Tauri app data directory (`com.wicksense.sshliteclient`). On first launch, `v0.4.0+` automatically imports existing profiles and converts trusted host fingerprints from legacy Electron (`v0.3.x`) installations.
+- On Windows, the NSIS installer automatically detects and removes legacy Electron (`v0.3.x`) installations before installing `v0.4.0+`.
 - Packaging currently produces unsigned installers.

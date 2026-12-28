@@ -830,7 +830,7 @@ pub async fn sftp_download_many_from(
     }))
 }
 
-fn delete_remote_path<'a>(
+pub(crate) fn delete_remote_path<'a>(
     sftp: &'a SftpSession,
     remote_path: String,
 ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>> {

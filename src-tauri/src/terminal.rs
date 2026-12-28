@@ -27,7 +27,7 @@ pub async fn terminal_start(app: AppHandle, state: State<'_, AppState>) -> Resul
         (handle, guard.conn_id)
     };
 
-    let mut channel = match handle.channel_open_session().await {
+    let channel = match handle.channel_open_session().await {
         Ok(ch) => ch,
         Err(err) => {
             return Ok(
@@ -59,52 +59,55 @@ pub async fn terminal_start(app: AppHandle, state: State<'_, AppState>) -> Resul
         guard.shell_tx = Some(tx);
     }
 
+    // Split read and write halves so backpressure or a zero initial window on writes
+    // can never block reading shell output or EOF/Close notifications.
+    let (mut read_half, write_half) = channel.split();
+
+    let writer_task = tokio::spawn(async move {
+        while let Some(cmd) = rx.recv().await {
+            match cmd {
+                ShellCommand::Input(bytes) => {
+                    if write_half.data_bytes(bytes).await.is_err() {
+                        break;
+                    }
+                }
+                ShellCommand::Resize { cols, rows } => {
+                    let _ = write_half.window_change(cols, rows, 0, 0).await;
+                }
+                ShellCommand::Close => {
+                    let _ = write_half.data_bytes(b"exit\n".as_slice()).await;
+                    let _ = write_half.eof().await;
+                    let _ = write_half.close().await;
+                    break;
+                }
+            }
+        }
+    });
+
     let state_inner = state.inner.clone();
     tokio::spawn(async move {
         let mut utf8_pending: Vec<u8> = Vec::new();
 
-        loop {
-            tokio::select! {
-                msg = channel.wait() => {
-                    match msg {
-                        Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let text = decode_utf8_stream(&mut utf8_pending, &data);
-                            if !text.is_empty() {
-                                emit_terminal_data(&app, &text);
-                            }
-                        }
-                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                            if !utf8_pending.is_empty() {
-                                let tail = String::from_utf8_lossy(&utf8_pending).into_owned();
-                                emit_terminal_data(&app, &tail);
-                                utf8_pending.clear();
-                            }
-                            emit_terminal_data(&app, "\n[terminal closed]\n");
-                            break;
-                        }
-                        _ => {}
+        while let Some(msg) = read_half.wait().await {
+            match msg {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                    let text = decode_utf8_stream(&mut utf8_pending, &data);
+                    if !text.is_empty() {
+                        emit_terminal_data(&app, &text);
                     }
                 }
-                cmd = rx.recv() => {
-                    match cmd {
-                        Some(ShellCommand::Input(bytes)) => {
-                            if channel.data_bytes(bytes).await.is_err() {
-                                break;
-                            }
-                        }
-                        Some(ShellCommand::Resize { cols, rows }) => {
-                            let _ = channel.window_change(cols, rows, 0, 0).await;
-                        }
-                        Some(ShellCommand::Close) | None => {
-                            let _ = channel.data_bytes(b"exit\n".as_slice()).await;
-                            let _ = channel.eof().await;
-                            let _ = channel.close().await;
-                            break;
-                        }
-                    }
-                }
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
             }
         }
+
+        if !utf8_pending.is_empty() {
+            let tail = String::from_utf8_lossy(&utf8_pending).into_owned();
+            emit_terminal_data(&app, &tail);
+        }
+        emit_terminal_data(&app, "\n[terminal closed]\n");
+
+        writer_task.abort();
 
         let mut guard = state_inner.lock().await;
         if guard.conn_id == conn_id {

@@ -45,6 +45,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
         .setup(|app| {
+            storage::migrate_legacy_electron_data_if_needed(app.handle());
             let menu = build_app_menu(app)?;
             app.set_menu(menu)?;
             Ok(())
